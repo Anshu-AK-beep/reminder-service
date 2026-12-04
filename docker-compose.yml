@@ -1,0 +1,32 @@
+services:
+  db:
+    image: postgres:16
+    environment: {POSTGRES_PASSWORD: postgres, POSTGRES_DB: reminders}
+    volumes: ["./migrations/001_init.sql:/docker-entrypoint-initdb.d/001_init.sql"]
+    healthcheck: {test: ["CMD", "pg_isready", "-U", "postgres"], interval: 5s, retries: 10}
+  redis:
+    image: redis:7
+  api:
+    build: .
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000
+    environment: &env
+      DATABASE_URL: postgresql+psycopg2://postgres:postgres@db/reminders
+      REDIS_URL: redis://redis:6379/0
+      JWT_SECRET: change-me
+    ports: ["8000:8000"]
+    depends_on: {db: {condition: service_healthy}, redis: {condition: service_started}}
+  beat:            # exactly ONE of these; it only emits "tick" every 30s
+    build: .
+    command: celery -A app.worker beat -l info
+    environment: *env
+    depends_on: [redis]
+  tick-worker:     # claims due reminders (safe to run many: SKIP LOCKED)
+    build: .
+    command: celery -A app.worker worker -Q tick -c 2 -l info
+    environment: *env
+    depends_on: {db: {condition: service_healthy}, redis: {condition: service_started}}
+  send-worker:     # talks to push/SMS/WhatsApp vendors; scale this one horizontally
+    build: .
+    command: celery -A app.worker worker -Q send -c 16 -l info
+    environment: *env
+    depends_on: {db: {condition: service_healthy}, redis: {condition: service_started}}
